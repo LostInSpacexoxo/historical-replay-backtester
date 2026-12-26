@@ -9,6 +9,8 @@ Provide a Node 20+ TypeScript ESM library and CLI to collect public market data 
 - Use native exchange symbols and SDK methods. Store sorted decimal-string candles and funding in JSONL with JSON market metadata, rules and L2 snapshot. Document instrument and historical depth limitations.
 - Model a single instrument in quote currency. Decide at candle close, fill on subsequent events, and export the final decision separately. Use decimal.js for quantities and cash flows.
 - Default to public data and previews. Require explicit live intent, bounded orders and notional, validated current rules and an append-only journal. Only cancel orders traceable to that journal. Preserve SDK attribution and disclose Hyperliquid fees.
+- Fetch up to 96 completed hourly bars. Support nine spot and nine linear perpetual routes. Scale the snapshot to each open, share depth within a bar and expire remaining simulated size after that bar.
+- Use live limit orders. Apply per-plan caps against the higher of the quote and limit. Persist intent before sending and bind cancellation receipts to accepted IDs. Block ambiguous retries for manual reconciliation.
 - Ship compiled JavaScript and declarations under dist.
 
 ## Acceptance and tests
