@@ -15,3 +15,4 @@ export {
 } from "./model.js";
 export * from "./replay.js";
 export { fetchData, saveDataset, loadDataset } from "./data.js";
+export { executeSignal, disclosure, type ExecutionOptions } from "./execute.js";
