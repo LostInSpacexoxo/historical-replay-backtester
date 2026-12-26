@@ -120,11 +120,14 @@ function builtIn(
 
 function stats(returns: InstanceType<typeof D>[], period: number) {
   const n = returns.length;
-  const mean = D.sum(...returns).div(n);
+  const mean = returns.reduce((sum, r) => sum.plus(r), new D(0)).div(n);
   const ratio = (down: boolean) => {
-    const variance = D.sum(
-      ...returns.map((r) => (down ? D.min(0, r) : r.sub(mean)).pow(2)),
-    ).div(n);
+    const variance = returns
+      .reduce(
+        (sum, r) => sum.plus((down ? D.min(0, r) : r.sub(mean)).pow(2)),
+        new D(0),
+      )
+      .div(n);
     return variance.isZero()
       ? "0"
       : mean
@@ -147,6 +150,7 @@ export function replay(data: Dataset, options: ReplayOptions = {}) {
           (!i || time > rows[i - 1].time),
       ),
     );
+  check(!funding.length || data.market === "perp");
   for (const f of funding) numberString(f.rate);
   const rates = schedules[data.exchange],
     offset = data.market === "spot" ? 0 : 2;
@@ -249,7 +253,10 @@ export function replay(data: Dataset, options: ReplayOptions = {}) {
         cash: cash.toFixed(),
       });
     }
-    fund(time + period - 1, close);
+    fund(
+      Math.min(time + period, candles[index + 1]?.time ?? Infinity) - 1,
+      close,
+    );
     const equity = cash.plus(position.times(close));
     peak = D.max(peak, equity);
     drawdown = D.max(drawdown, peak.sub(equity).div(peak));

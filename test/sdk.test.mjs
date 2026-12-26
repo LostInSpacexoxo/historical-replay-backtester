@@ -179,6 +179,7 @@ function response(exchange, path, method, body) {
         };
       if (path.includes("depth")) return book;
       if (path.includes("klines")) return [bar];
+
       if (path.includes("fundingRate"))
         return [{ fundingTime: time, fundingRate: "0.001" }];
       return { orderId: Number(id) };
@@ -316,7 +317,10 @@ function verify(exchange, requests, perp = false) {
       ),
     );
     assert.ok(actions.every((a) => a.signature?.r && a.signature.s));
-    assert.ok(actions.find((a) => a.action.type === "order").action.builder.b);
+    const builder = actions.find((a) => a.action.type === "order").action
+      .builder;
+    assert.ok(builder.b);
+    assert.equal(builder.f, 100);
     assert.equal(
       actions.find((a) => a.action.type === "cancel").action.cancels[0].o,
       Number(id),
@@ -496,6 +500,12 @@ test("incomplete or corrupt journal cannot cause resubmission", async (t) => {
   await execute(plan);
   const log = await readFile(opts.journal, "utf8");
   const { writeFile } = await import("node:fs/promises");
+  await writeFile(opts.journal, log.replace('"id":"23456"', '"id":"98765"'));
+  await assert.rejects(
+    execute(plan, { ...opts, cancelOwnOrders: true }),
+    /Reconcile/,
+  );
+  assert.ok(!requests.some((r) => r.method === "DELETE"));
   await writeFile(opts.journal, log.split("\n")[0] + "\n");
   await assert.rejects(execute(plan), /Reconcile/);
   await appendFile(opts.journal, '{"key":');
@@ -541,6 +551,12 @@ function perpResponse(exchange, path, method, body) {
     symbol = perps[exchange];
   const candle = { open: 100, high: 110, low: 90, close: 100, volume: 4, time };
   switch (exchange) {
+    case "binance":
+      if (path.includes("klines"))
+        return [2, 1, 0].map((i) => [time + i * 3600000, ...bar.slice(1)]);
+      if (path.includes("fundingRate"))
+        return [{ fundingTime: time + 5400000, fundingRate }];
+      break;
     case "gateio":
       if (path.includes("contracts"))
         return {
@@ -682,9 +698,35 @@ for (const [exchange, symbol] of Object.entries(perps)) {
         true,
       );
       const data = await fetchData({ exchange, symbol, market: "perp" }, url);
-      assert.deepEqual(data.funding, [{ time, rate: "0.001" }]);
+      assert.deepEqual(data.funding, [
+        { time: exchange === "binance" ? time + 5400000 : time, rate: "0.001" },
+      ]);
+      if (exchange === "binance") {
+        const simulate = () =>
+          replay(data, {
+            strategy: ({ index }) =>
+              index === 0
+                ? { side: "buy", price: "102", quantity: "2" }
+                : index === 1
+                  ? { side: "sell", price: "105", quantity: "2" }
+                  : null,
+          });
+        const r = simulate();
+        assert.equal(JSON.stringify(r), JSON.stringify(simulate()));
+        assert.equal(r.metrics.totalFunding, "-0.2");
+        assert.deepEqual(
+          r.ledger.map((t) => [t.liquidity, t.fee, t.price]),
+          [
+            ["taker", "0.1015", "101.5"],
+            ["maker", "0.042", "105"],
+          ],
+        );
+      }
       assert.equal(data.candles[0].close, "100");
-      const { plan } = replay(data, { strategy: "funding-carry" });
+      const { plan } = replay(
+        { ...data, candles: data.candles.slice(-1) },
+        { strategy: "funding-carry" },
+      );
       assert.equal(plan.orders[0].side, "sell");
       assert.deepEqual((await execute(plan)).actions, ["accepted"]);
       assert.deepEqual(

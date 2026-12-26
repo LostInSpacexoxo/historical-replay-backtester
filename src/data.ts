@@ -110,6 +110,7 @@ async function collect(
       if (perp) {
         const p = { settle: "usdt" as const, contract: symbol };
         const info = await c.getFuturesContract(p);
+        check(info.quanto_multiplier !== undefined);
         const book = await c.getFuturesOrderBook({ ...p, limit: 20 });
         const bars = count
           ? await c.getFuturesCandles({ ...p, interval: "1h", limit })
@@ -126,7 +127,16 @@ async function collect(
             info.order_size_min,
             info.quanto_multiplier,
           ),
-          bars.map((b) => candle([b.t * 1000, b.o, b.h, b.l, b.c, b.sum])),
+          bars.map((b) =>
+            candle([
+              b.t * 1000,
+              b.o,
+              b.h,
+              b.l,
+              b.c,
+              new D(b.v!).times(info.quanto_multiplier!),
+            ]),
+          ),
           funding.map((f) => rate(f.t * 1000, f.r)),
         );
       }
@@ -153,7 +163,7 @@ async function collect(
       if (perp) {
         const c = new Kucoin.FuturesClient(options);
         const i = (await c.getSymbol({ symbol })).data;
-        check(!i.isInverse);
+        check(!i.isInverse && i.multiplier !== undefined);
         const book = (await c.getPartOrderBookLevel2Depth20({ symbol })).data;
         const bars = count
           ? (
@@ -329,6 +339,7 @@ async function collect(
         const i = (await c.getLinearSwapContractInfo(p)).data.find(
           (i) => i.contract_code === symbol,
         )!;
+        check(i.contract_size !== undefined);
         const book = (await c.getLinearSwapMarketDepth({ ...p, type: "step0" }))
           .tick;
         const bars = count
@@ -457,7 +468,7 @@ async function collect(
         instId,
         instType: perp ? "SWAP" : "SPOT",
       });
-      if (perp) check(i.ctType === "linear");
+      if (perp) check(i.ctType === "linear" && i.ctVal !== undefined);
       const [book] = await c.getOrderBook({ instId, sz: "20" });
       const bars = count
         ? await c.getCandles({ instId, bar: "1H", limit: String(limit) })

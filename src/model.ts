@@ -1,6 +1,6 @@
 import { Decimal } from "decimal.js";
 
-export const D = Decimal.clone({ precision: 48 });
+export const D = Decimal.clone({ precision: 120 });
 export const exchanges = [
   "gateio",
   "kucoin",
@@ -77,7 +77,12 @@ export function validateSnapshot({ book, rules }: Snapshot) {
     check(rules.significantDigits === 5);
   for (const levels of [book.bids, book.asks]) {
     check(levels.length > 0);
-    for (const [p, q] of levels) {
+    for (const [index, [p, q]] of levels.entries()) {
+      if (index)
+        check(
+          new D(levels[index - 1][0]).cmp(positive(p)) ===
+            (levels === book.bids ? 1 : -1),
+        );
       positive(p);
       positive(q);
     }

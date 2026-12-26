@@ -87,3 +87,53 @@ test("built-ins run deterministically, invalid data fails closed", () => {
   assert.throws(() => replay({ ...data, candles: data.candles.toReversed() }));
   assert.throws(() => replay({ ...data, book: { ...data.book, asks: [] } }));
 });
+
+test("built-ins use the completed history and target a position", () => {
+  const series = {
+    ...data,
+    candles: Array.from({ length: 20 }, (_, i) => ({
+      ...data.candles[0],
+      time: i * 3600000,
+      close: i === 19 ? "110" : "100",
+    })),
+  };
+  assert.equal(
+    replay(series, { strategy: "sma-crossover" }).plan.orders[0].side,
+    "buy",
+  );
+  assert.equal(
+    replay(series, { strategy: "mean-reversion-zscore" }).plan.orders[0].side,
+    "sell",
+  );
+  assert.deepEqual(
+    replay(series, { strategy: "grid-band" }).plan.orders.map((o) => o.price),
+    ["108.9", "111.1"],
+  );
+  assert.equal(
+    replay(
+      { ...series, funding: [{ time: 19 * 3600000, rate: "-0.01" }] },
+      { strategy: "funding-carry" },
+    ).plan.orders[0].side,
+    "buy",
+  );
+  assert.equal(
+    replay({ ...series, candles: series.candles.slice(0, 19) }).plan.orders
+      .length,
+    0,
+  );
+});
+test("unfilled limits expire and later funding credits an open short", () => {
+  const r = replay(
+    { ...data, funding: [{ time: 7200000, rate: "0.01" }] },
+    {
+      strategy: ({ index }) =>
+        index === 0
+          ? { side: "sell", price: "98", quantity: "1" }
+          : { side: "buy", price: "88", quantity: "1" },
+    },
+  );
+  assert.equal(r.ledger.length, 1);
+  assert.equal(r.metrics.totalFunding, "1");
+  assert.equal(r.metrics.totalFees, "0.05445");
+  assert.equal(r.metrics.finalEquity, "9999.94555");
+});

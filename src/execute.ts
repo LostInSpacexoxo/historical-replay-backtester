@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { open, unlink } from "node:fs/promises";
 import { fetchData } from "./data.js";
 import { signedClient } from "./signed.js";
@@ -43,6 +43,7 @@ type Event = {
   key: string;
   action: "submit" | "cancel" | "accepted" | "cancelled";
   id?: string;
+  receipt?: string;
 };
 function recover(lines: string) {
   const states = new Map<string, Event>();
@@ -163,6 +164,12 @@ export async function run(
       quantity: positive(quantity).toFixed(),
     };
   });
+  if (cap)
+    check(
+      orders
+        .reduce((sum, o) => sum.plus(new D(o.price).mul(o.quantity)), new D(0))
+        .lte(cap),
+    );
   const identity = JSON.stringify({ ...market, time: plan.time, orders });
   const { book, rules } = await fetchData({ ...market, limit: 0 }, baseUrl);
   const sides = depth(book);
@@ -196,6 +203,16 @@ export async function run(
   if (dryRun) return summary;
   try {
     const client = signedClient(market, env, baseUrl);
+    const prefix = market.exchange.toUpperCase();
+    const secret =
+      env[
+        prefix +
+          (market.exchange === "hyperliquid" ? "_PRIVATE_KEY" : "_API_SECRET")
+      ]!;
+    const receipt = (key: string, id: string) =>
+      createHmac("sha256", secret)
+        .update(JSON.stringify(["replay-order-v1", key, id]))
+        .digest("hex");
     const scope = hash(
       [
         env[
@@ -219,6 +236,7 @@ export async function run(
             continue;
           }
           const id = orderId(state.id);
+          check(state.receipt === receipt(key, id));
           await append({ key, action: "cancel", id });
           await client.cancel(id);
           await append({ key, action: "cancelled", id });
@@ -229,7 +247,19 @@ export async function run(
             .toFixed();
           await append({ key, action: "submit" });
           const id = orderId(await client.submit({ ...order, quantity }));
-          await append({ key, action: "accepted", id });
+          check(
+            ![
+              secret,
+              env[prefix + "_API_KEY"],
+              env[prefix + "_API_PASSPHRASE"],
+            ].some((value) => value && id.includes(value)),
+          );
+          await append({
+            key,
+            action: "accepted",
+            id,
+            receipt: receipt(key, id),
+          });
           actions.push("accepted");
         } else actions.push("skipped");
       }
