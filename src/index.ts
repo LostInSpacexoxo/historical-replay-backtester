@@ -14,3 +14,4 @@ export {
   type Rules,
 } from "./model.js";
 export * from "./replay.js";
+export { fetchData, saveDataset, loadDataset } from "./data.js";
