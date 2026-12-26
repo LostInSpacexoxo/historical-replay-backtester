@@ -234,7 +234,7 @@ function response(exchange, path, method, body) {
   }
 }
 
-async function fixture(t, exchange, rejectSigned = false) {
+async function fixture(t, exchange, rejectSigned = false, perp = false) {
   const dir = await mkdtemp(join(tmpdir(), "historical-"));
   const requests = [];
   const server = createServer(async (req, res) => {
@@ -254,7 +254,16 @@ async function fixture(t, exchange, rejectSigned = false) {
       res.end(JSON.stringify({ msg: req.headers["x-mbx-apikey"] }));
       return;
     }
-    res.end(JSON.stringify(response(exchange, url.pathname, req.method, body)));
+    res.end(
+      JSON.stringify(
+        (perp ? perpResponse : response)(
+          exchange,
+          url.pathname,
+          req.method,
+          body,
+        ),
+      ),
+    );
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
@@ -293,7 +302,7 @@ async function fixture(t, exchange, rejectSigned = false) {
   };
 }
 
-function verify(exchange, requests) {
+function verify(exchange, requests, perp = false) {
   const signed = requests.filter(
     (r) =>
       r.method !== "GET" &&
@@ -324,7 +333,7 @@ function verify(exchange, requests) {
       case "kucoin":
         assert.ok(
           h["kc-api-sign"] &&
-            h["kc-api-partner"] === "NODESDK" &&
+            h["kc-api-partner"] === (perp ? "NODESDKFUTURES" : "NODESDK") &&
             h["kc-api-partner-sign"],
         );
         break;
@@ -336,7 +345,7 @@ function verify(exchange, requests) {
         break;
       case "kraken":
         assert.ok(
-          h["api-sign"] &&
+          (perp ? h.authent : h["api-sign"]) &&
             decodeURIComponent(body.replaceAll("+", " ")).includes(
               "AA56 N84G TOOP ELJQ",
             ),
@@ -365,7 +374,11 @@ function verify(exchange, requests) {
   if (exchange === "coinbase")
     assert.ok(JSON.parse(signed[0].body).client_order_id.startsWith("cbnode"));
   if (exchange === "binance")
-    assert.ok((signed[0].body + signed[0].query).includes("x-C5MUFJUJ"));
+    assert.ok(
+      (signed[0].body + signed[0].query).includes(
+        perp ? "x-AmC1cKnh" : "x-C5MUFJUJ",
+      ),
+    );
 }
 
 for (const [exchange, symbol] of Object.entries(symbols)) {
@@ -510,3 +523,184 @@ test("USDM funding and live errors are sanitized", async (t) => {
     !(await readFile(opts.journal, "utf8")).includes(env.BINANCE_API_KEY),
   );
 });
+
+const perps = {
+  gateio: "BTC_USDT",
+  kucoin: "XBTUSDTM",
+  htx: "BTC-USDT",
+  kraken: "PF_XBTUSD",
+  binance: "BTCUSDT",
+  bybit: "BTCUSDT",
+  okx: "BTC-USDT-SWAP",
+  bitget: "BTCUSDT",
+};
+function perpResponse(exchange, path, method, body) {
+  const cancel = /cancel/i.test(path) || method === "DELETE";
+  const fundingRate = "0.001",
+    fundingTime = time,
+    symbol = perps[exchange];
+  const candle = { open: 100, high: 110, low: 90, close: 100, volume: 4, time };
+  switch (exchange) {
+    case "gateio":
+      if (path.includes("contracts"))
+        return {
+          quanto_multiplier: "0.1",
+          order_price_round: "0.1",
+          order_size_min: 1,
+        };
+      if (path.includes("funding")) return [{ t: time / 1000, r: fundingRate }];
+      if (path.includes("candlesticks"))
+        return [
+          { t: time / 1000, o: 100, h: 110, l: 90, c: 100, sum: 4, v: 40 },
+        ];
+      break;
+    case "htx":
+      if (path.includes("contract_info"))
+        return {
+          status: "ok",
+          data: [
+            { contract_code: symbol, price_tick: 0.1, contract_size: 0.1 },
+          ],
+        };
+      if (path.includes("funding"))
+        return {
+          status: "ok",
+          data: { data: [{ funding_time: time, funding_rate: fundingRate }] },
+        };
+      if (method === "POST")
+        return {
+          status: "ok",
+          data: cancel ? { successes: id } : { order_id_str: id },
+        };
+      break;
+    case "kucoin":
+      return {
+        code: "200000",
+        data: path.includes("contracts")
+          ? { lotSize: 1, multiplier: "0.1", tickSize: "0.1" }
+          : path.includes("depth")
+            ? book
+            : path.includes("kline")
+              ? [bar]
+              : path.includes("funding")
+                ? [{ timepoint: time, fundingRate }]
+                : cancel
+                  ? { cancelledOrderIds: [id] }
+                  : { orderId: id },
+      };
+    case "kraken": {
+      const result = "success";
+      if (path.includes("instruments"))
+        return {
+          result,
+          instruments: [
+            { symbol, contractValueTradePrecision: 1, tickSize: 0.1 },
+          ],
+        };
+      if (path.includes("orderbook")) return { result, orderBook: book };
+      if (path.includes("charts")) return { candles: [candle] };
+      if (path.includes("funding"))
+        return {
+          result,
+          rates: [
+            {
+              timestamp: new Date(time).toISOString(),
+              relativeFundingRate: fundingRate,
+            },
+          ],
+        };
+      return cancel
+        ? { result, cancelStatus: { status: "cancelled" } }
+        : { result, sendStatus: { status: "placed", order_id: id } };
+    }
+    case "bybit":
+      if (path.includes("instruments"))
+        return {
+          retCode: 0,
+          result: {
+            list: [
+              {
+                priceFilter: { tickSize: "0.1" },
+                lotSizeFilter: { qtyStep: "0.1", minNotionalValue: "5" },
+              },
+            ],
+          },
+        };
+      if (path.includes("funding"))
+        return {
+          retCode: 0,
+          result: { list: [{ fundingRateTimestamp: time, fundingRate }] },
+        };
+      break;
+    case "bitget":
+      if (path.includes("contracts"))
+        return {
+          code: "00000",
+          data: [
+            {
+              priceEndStep: "1",
+              pricePlace: "1",
+              sizeMultiplier: "0.1",
+              minTradeNum: "0.1",
+              minTradeUSDT: "10",
+            },
+          ],
+        };
+      if (path.includes("merge-depth")) return { code: "00000", data: book };
+      if (path.includes("fund-rate"))
+        return { code: "00000", data: [{ fundingTime, fundingRate }] };
+      break;
+    case "okx":
+      if (path.includes("instruments"))
+        return {
+          code: "0",
+          msg: "",
+          data: [
+            {
+              ctType: "linear",
+              ctVal: "0.1",
+              lotSz: "1",
+              tickSz: "0.1",
+              minSz: "1",
+            },
+          ],
+        };
+      if (path.includes("funding"))
+        return { code: "0", msg: "", data: [{ fundingTime, fundingRate }] };
+      break;
+  }
+  return response(exchange, path, method, body);
+}
+for (const [exchange, symbol] of Object.entries(perps)) {
+  test(
+    exchange + " linear funding, contract sizing and attribution",
+    async (t) => {
+      const { execute, opts, url, requests } = await fixture(
+        t,
+        exchange,
+        false,
+        true,
+      );
+      const data = await fetchData({ exchange, symbol, market: "perp" }, url);
+      assert.deepEqual(data.funding, [{ time, rate: "0.001" }]);
+      assert.equal(data.candles[0].close, "100");
+      const { plan } = replay(data, { strategy: "funding-carry" });
+      assert.equal(plan.orders[0].side, "sell");
+      assert.deepEqual((await execute(plan)).actions, ["accepted"]);
+      assert.deepEqual(
+        (await execute(plan, { ...opts, cancelOwnOrders: true })).actions,
+        ["cancelled"],
+      );
+      verify(exchange, requests, true);
+      if (data.rules.contractSize) {
+        const submitted = JSON.parse(
+          requests.find((r) => r.method === "POST").body,
+        );
+        assert.equal(
+          Math.abs(Number(submitted.size ?? submitted.volume ?? submitted.sz)),
+          10,
+        );
+      }
+    },
+  );
+}

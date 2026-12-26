@@ -150,7 +150,10 @@ export async function run(
   if (cap)
     check(
       market.exchange === "hyperliquid" ||
-        /USD[TC]?(?:-SWAP)?$/i.test(market.symbol),
+        /USD[TC]?(?:-SWAP)?$/i.test(market.symbol) ||
+        (market.exchange === "kucoin" &&
+          market.market === "perp" &&
+          /USD[TC]M$/.test(market.symbol)),
     );
   const orders = plan.orders.map(({ side, price, quantity }): Order => {
     check(side === "buy" || side === "sell");
